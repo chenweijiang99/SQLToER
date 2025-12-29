@@ -1,0 +1,8 @@
+@import "tailwindcss";
+
+/* Ensure React Flow takes full height */
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}

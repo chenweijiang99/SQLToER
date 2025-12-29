@@ -1,0 +1,28 @@
+{
+  "name": "sql陈氏er图生成器",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "dagre": "0.8.5",
+    "lucide-react": "0.263.1",
+    "react": "18.2.0",
+    "react-dom": "18.2.0",
+    "reactflow": "11.11.4",
+    "tailwindcss": "^4.0.0",
+    "@tailwindcss/vite": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "autoprefixer": "^10.4.23",
+    "postcss": "^8.5.6",
+    "typescript": "~5.8.2",
+    "vite": "^6.2.0"
+  }
+}
