@@ -6,10 +6,13 @@ export const getLayoutedElements = (nodes: Node[], edges: Edge[]) => {
   dagreGraph.setDefaultEdgeLabel(() => ({}));
 
   // Increase separation for clearer diagrams
+  // 考虑属性节点的半径，确保实体间距足够，避免属性重叠
   dagreGraph.setGraph({
     rankdir: 'LR',
-    nodesep: 150,
-    ranksep: 200
+    nodesep: 300,  // 适中的节点间距
+    ranksep: 380,  // 适中的层级间距
+    marginx: 60,   // 适中的边距
+    marginy: 60
   });
 
   // Filter out Attribute and Cardinality nodes for the main skeleton layout
@@ -71,20 +74,65 @@ export const getLayoutedElements = (nodes: Node[], edges: Edge[]) => {
     const centerY = entityPos.y + 50;
 
     const count = attrs.length;
-    // Radius depends on number of attributes to avoid overlap
-    const radius = 140 + (count > 10 ? count * 5 : 0);
 
-    // Distribute in a circle
-    const angleStep = (2 * Math.PI) / count;
+    // 根据属性数量动态调整半径，确保不重叠
+    // 属性节点宽度约120，高度约60，需要足够的间距
+    const baseRadius = 130;  // 减小基础半径，使布局更紧凑
+    const radiusIncrement = Math.max(0, (count - 4) * 10); // 超过4个属性时增加半径
+    const radius = baseRadius + radiusIncrement;
 
-    attrs.forEach((attr, index) => {
-      // Start from -PI/2 (top)
-      const angle = index * angleStep - Math.PI / 2;
-      const attrX = centerX + radius * Math.cos(angle) - 60; // 60 = half width of attribute
-      const attrY = centerY + radius * Math.sin(angle) - 30; // 30 = half height
+    // 优化分布策略：根据属性数量选择不同的布局方式
+    if (count === 1) {
+      // 1个：放在上方
+      const attrX = centerX - 60;
+      const attrY = centerY - radius - 30;
+      finalPositions[attrs[0].id] = { x: attrX, y: attrY };
+    } else if (count === 2) {
+      // 2个：上下分布
+      attrs.forEach((attr, index) => {
+        const attrX = centerX - 60;
+        const attrY = centerY + (index === 0 ? -radius : radius) - 30;
+        finalPositions[attr.id] = { x: attrX, y: attrY };
+      });
+    } else if (count === 3) {
+      // 3个：上、左下、右下分布
+      const positions = [
+        { x: 0, y: -radius },           // 上
+        { x: -radius * 0.866, y: radius * 0.5 },  // 左下
+        { x: radius * 0.866, y: radius * 0.5 }    // 右下
+      ];
+      attrs.forEach((attr, index) => {
+        const pos = positions[index];
+        const attrX = centerX + pos.x - 60;
+        const attrY = centerY + pos.y - 30;
+        finalPositions[attr.id] = { x: attrX, y: attrY };
+      });
+    } else if (count === 4) {
+      // 4个：四个方向分布
+      const positions = [
+        { x: 0, y: -radius },      // 上
+        { x: radius, y: 0 },       // 右
+        { x: 0, y: radius },       // 下
+        { x: -radius, y: 0 }       // 左
+      ];
+      attrs.forEach((attr, index) => {
+        const pos = positions[index];
+        const attrX = centerX + pos.x - 60;
+        const attrY = centerY + pos.y - 30;
+        finalPositions[attr.id] = { x: attrX, y: attrY };
+      });
+    } else {
+      // 5个或更多：圆形分布
+      const angleStep = (2 * Math.PI) / count;
 
-      finalPositions[attr.id] = { x: attrX, y: attrY };
-    });
+      attrs.forEach((attr, index) => {
+        // 从顶部开始分布（-PI/2）
+        const angle = index * angleStep - Math.PI / 2;
+        const attrX = centerX + radius * Math.cos(angle) - 60;
+        const attrY = centerY + radius * Math.sin(angle) - 30;
+        finalPositions[attr.id] = { x: attrX, y: attrY };
+      });
+    }
   });
 
   // 3. Position Cardinality labels along relationship edges

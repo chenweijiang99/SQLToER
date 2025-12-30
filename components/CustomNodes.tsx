@@ -109,13 +109,13 @@ export const EntityNode = memo(({ data, selected }: NodeProps<ERNodeData>) => {
   };
 
   return (
-    <div className={`relative px-4 py-3 shadow-lg rounded-sm bg-blue-50 border-2 min-w-[140px] text-center transition-all ${selected ? 'border-blue-600 ring-2 ring-blue-300' : 'border-blue-500'}`}>
+    <div className={`relative px-4 py-3 rounded-sm bg-white border-2 border-black min-w-[140px] text-center transition-all ${selected ? 'ring-2 ring-blue-400' : ''}`}>
       <FloatingHandle />
       <FloatingTargetHandle />
       <EditableText
         value={data.label}
         onChange={handleLabelChange}
-        className="font-bold text-slate-800 text-sm select-none"
+        className="font-bold text-black text-sm select-none"
         placeholder="实体名称"
       />
     </div>
@@ -133,13 +133,13 @@ export const AttributeNode = memo(({ data, selected }: NodeProps<ERNodeData>) =>
   };
 
   return (
-    <div className={`relative px-3 py-2 shadow-sm bg-white border border-slate-400 rounded-[50%] min-w-[120px] h-[60px] text-center transition-all flex items-center justify-center ${selected ? 'border-green-500 ring-2 ring-green-200' : ''}`}>
+    <div className={`relative px-3 py-2 bg-white border-2 border-black rounded-[50%] min-w-[120px] h-[60px] text-center transition-all flex items-center justify-center ${selected ? 'ring-2 ring-blue-400' : ''}`}>
       <FloatingHandle />
       <FloatingTargetHandle />
       <EditableText
         value={data.label}
         onChange={handleLabelChange}
-        className={`text-xs text-slate-700 select-none ${data.isPrimaryKey ? 'underline font-bold decoration-2 underline-offset-2' : ''}`}
+        className={`text-xs text-black select-none ${data.isPrimaryKey ? 'underline font-bold decoration-2 underline-offset-2' : ''}`}
         placeholder="属性名称"
       />
     </div>
@@ -158,12 +158,12 @@ export const RelationshipNode = memo(({ data, selected }: NodeProps<ERNodeData>)
 
   return (
     <div className="relative w-16 h-16 flex items-center justify-center">
-       <div className={`absolute inset-0 transform rotate-45 bg-orange-50 border-2 shadow-md transition-all ${selected ? 'border-orange-600 ring-2 ring-orange-200' : 'border-orange-500'}`}></div>
-       <div className="relative z-10 text-[10px] font-semibold text-orange-900 text-center max-w-[60px] leading-tight select-none pointer-events-auto">
+       <div className={`absolute inset-0 transform rotate-45 bg-white border-2 border-black transition-all ${selected ? 'ring-2 ring-blue-400' : ''}`}></div>
+       <div className="relative z-10 text-[10px] font-semibold text-black text-center max-w-[60px] leading-tight select-none pointer-events-auto">
          <EditableText
            value={data.label}
            onChange={handleLabelChange}
-           className="text-[10px] font-semibold text-orange-900"
+           className="text-[10px] font-semibold text-black"
            placeholder="关系"
          />
        </div>
@@ -184,11 +184,11 @@ export const CardinalityNode = memo(({ data, selected }: NodeProps<ERNodeData>) 
   };
 
   return (
-    <div className={`relative bg-white border border-orange-400 rounded-full px-2 py-1 text-[10px] font-bold text-orange-700 shadow-sm cursor-move transition-all ${selected ? 'ring-2 ring-orange-300 border-orange-600' : ''}`}>
+    <div className={`relative bg-white border border-black rounded-full px-2 py-1 text-[10px] font-bold text-black cursor-move transition-all ${selected ? 'ring-2 ring-blue-400' : ''}`}>
       <EditableText
         value={data.label}
         onChange={handleLabelChange}
-        className="text-[10px] font-bold text-orange-700"
+        className="text-[10px] font-bold text-black"
         placeholder="基数"
       />
     </div>

@@ -15,6 +15,60 @@ function getEdgeParams(source: Node, target: Node) {
   };
 }
 
+// 计算椭圆边界上的交点
+function getEllipseIntersection(
+  centerX: number,
+  centerY: number,
+  radiusX: number,
+  radiusY: number,
+  targetX: number,
+  targetY: number
+) {
+  const dx = targetX - centerX;
+  const dy = targetY - centerY;
+
+  if (dx === 0 && dy === 0) return { x: centerX, y: centerY };
+
+  // 使用参数方程计算椭圆边界交点
+  // 椭圆方程: (x/a)^2 + (y/b)^2 = 1
+  // 直线方程: y = (dy/dx) * x (从中心出发)
+  // 联立求解得到 t = 1 / sqrt((dx/a)^2 + (dy/b)^2)
+  const t = 1 / Math.sqrt((dx * dx) / (radiusX * radiusX) + (dy * dy) / (radiusY * radiusY));
+
+  return {
+    x: centerX + dx * t,
+    y: centerY + dy * t,
+  };
+}
+
+// 计算菱形边界上的交点
+function getDiamondIntersection(
+  centerX: number,
+  centerY: number,
+  halfWidth: number,
+  halfHeight: number,
+  targetX: number,
+  targetY: number
+) {
+  const dx = targetX - centerX;
+  const dy = targetY - centerY;
+
+  if (dx === 0 && dy === 0) return { x: centerX, y: centerY };
+
+  // 菱形的四条边可以用 |x/w| + |y/h| = 1 表示
+  // 计算直线与菱形边界的交点
+  const absDx = Math.abs(dx);
+  const absDy = Math.abs(dy);
+
+  // 计算缩放因子 t，使得点 (dx*t, dy*t) 在菱形边界上
+  const t = 1 / (absDx / halfWidth + absDy / halfHeight);
+
+  return {
+    x: centerX + dx * t,
+    y: centerY + dy * t,
+  };
+}
+
 function getNodeIntersection(characterNode: Node, targetNode: Node) {
   const {
     width: nodeWidth,
@@ -26,15 +80,31 @@ function getNodeIntersection(characterNode: Node, targetNode: Node) {
   const w = (nodeWidth ?? 0) / 2;
   const h = (nodeHeight ?? 0) / 2;
 
-  const x2 = (nodePosition?.x ?? 0) + w;
-  const y2 = (nodePosition?.y ?? 0) + h;
-  const x1 = (targetPosition?.x ?? 0) + (targetNode.width ?? 0) / 2;
-  const y1 = (targetPosition?.y ?? 0) + (targetNode.height ?? 0) / 2;
+  const centerX = (nodePosition?.x ?? 0) + w;
+  const centerY = (nodePosition?.y ?? 0) + h;
+  const targetCenterX = (targetPosition?.x ?? 0) + (targetNode.width ?? 0) / 2;
+  const targetCenterY = (targetPosition?.y ?? 0) + (targetNode.height ?? 0) / 2;
 
-  const dx = x1 - x2;
-  const dy = y1 - y2;
+  // 根据节点类型选择不同的边界计算方法
+  const nodeType = characterNode.type;
 
-  if (dx === 0 && dy === 0) return { x: x2, y: y2 };
+  if (nodeType === 'attribute') {
+    // 属性节点是椭圆形
+    return getEllipseIntersection(centerX, centerY, w, h, targetCenterX, targetCenterY);
+  } else if (nodeType === 'relationship') {
+    // 关系节点是菱形
+    return getDiamondIntersection(centerX, centerY, w, h, targetCenterX, targetCenterY);
+  } else if (nodeType === 'cardinality') {
+    // 基数标签是圆形（椭圆的特例）
+    const radius = Math.min(w, h);
+    return getEllipseIntersection(centerX, centerY, radius, radius, targetCenterX, targetCenterY);
+  }
+
+  // 默认使用矩形边界计算（实体节点）
+  const dx = targetCenterX - centerX;
+  const dy = targetCenterY - centerY;
+
+  if (dx === 0 && dy === 0) return { x: centerX, y: centerY };
 
   const slope = dy / dx;
   const absSlope = Math.abs(slope);
@@ -49,7 +119,7 @@ function getNodeIntersection(characterNode: Node, targetNode: Node) {
     x = y / slope;
   }
 
-  return { x: x2 + x, y: y2 + y };
+  return { x: centerX + x, y: centerY + y };
 }
 
 function getEdgePosition(node: Node, intersectionPoint: { x: number; y: number }) {

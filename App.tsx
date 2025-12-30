@@ -13,20 +13,36 @@ import ReactFlow, {
   Node,
   Edge
 } from 'reactflow';
-import { Database, ArrowRightLeft } from 'lucide-react';
+import { Database, ArrowRightLeft, Edit3, GitBranch } from 'lucide-react';
 
 import { EntityNode, AttributeNode, RelationshipNode, CardinalityNode } from './components/CustomNodes';
+import { ActorNode, UseCaseNode, BoundaryNode } from './components/UseCaseNodes';
 import { FloatingEdge } from './components/FloatingEdge';
 import { Toolbar } from './components/Toolbar';
+import EntityEditor from './components/EntityEditor';
+import RelationshipEditor, { Relationship } from './components/RelationshipEditor';
+import ExportDialog from './components/ExportDialog';
+import { UseCaseEditor } from './components/UseCaseEditor';
 import { parseSQL } from './utils/sqlParser';
 import { getLayoutedElements } from './utils/layout';
 import { NodeType, ParsedTable } from './types';
+import { Actor, UseCaseNodeType, ManualRelationship } from './types/usecase';
+
+// 历史记录相关类型和常量
+interface HistoryState {
+  nodes: Node[];
+  edges: Edge[];
+}
+const MAX_HISTORY_SIZE = 50;
 
 const nodeTypes: NodeTypes = {
   [NodeType.ENTITY]: EntityNode,
   [NodeType.ATTRIBUTE]: AttributeNode,
   [NodeType.RELATIONSHIP]: RelationshipNode,
   [NodeType.CARDINALITY]: CardinalityNode,
+  [UseCaseNodeType.ACTOR]: ActorNode,
+  [UseCaseNodeType.USECASE]: UseCaseNode,
+  [UseCaseNodeType.BOUNDARY]: BoundaryNode,
 };
 
 const edgeTypes: EdgeTypes = {
@@ -70,6 +86,39 @@ CREATE TABLE OrderItems (
 ) COMMENT '订单项表';
 `;
 
+// 根据关系类型获取边的样式（提取为独立函数以便在 onConnect 中使用）
+const getEdgeStyleForRelationship = (type: string) => {
+  switch (type) {
+    case 'include':
+      return {
+        style: { stroke: '#000000', strokeWidth: 2, strokeDasharray: '5,5' },
+        markerEnd: { type: 'arrowclosed', color: '#000000' },
+        label: '<<include>>',
+        labelStyle: { fontSize: 10, fill: '#666', background: '#fff', padding: '2px 4px' },
+        labelBgStyle: { fill: '#fff', fillOpacity: 0.8 },
+      };
+    case 'extend':
+      return {
+        style: { stroke: '#000000', strokeWidth: 2, strokeDasharray: '5,5' },
+        markerEnd: { type: 'arrowclosed', color: '#000000' },
+        label: '<<extend>>',
+        labelStyle: { fontSize: 10, fill: '#666', background: '#fff', padding: '2px 4px' },
+        labelBgStyle: { fill: '#fff', fillOpacity: 0.8 },
+      };
+    case 'generalization':
+      return {
+        style: { stroke: '#000000', strokeWidth: 2 },
+        markerEnd: 'hollow-arrow',
+      };
+    case 'association':
+    default:
+      return {
+        style: { stroke: '#000000', strokeWidth: 2 },
+        markerEnd: { type: 'arrowclosed', color: '#000000' },
+      };
+  }
+};
+
 function FlowEditor() {
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
@@ -77,9 +126,37 @@ function FlowEditor() {
   const [showSqlPanel, setShowSqlPanel] = useState(true);
   const [parsedData, setParsedData] = useState<ParsedTable[]>([]);
 
+  // 图表类型状态
+  const [diagramType, setDiagramType] = useState<'er' | 'usecase'>('er');
+
+  // 历史记录状态
+  const [history, setHistory] = useState<HistoryState[]>([]);
+  const [historyIndex, setHistoryIndex] = useState(-1);
+  const historyIndexRef = useRef(-1);
+  const isUndoRedoRef = useRef(false);
+  const lastSavedStateRef = useRef<string>('');
+
+  // 编辑模式状态
+  const [editMode, setEditMode] = useState<'sql' | 'manual'>('sql');
+  const [manualEntities, setManualEntities] = useState<ParsedTable[]>([]);
+  const [manualRelationships, setManualRelationships] = useState<Relationship[]>([]);
+  const [activeTab, setActiveTab] = useState<'entities' | 'relationships'>('entities');
+
+  // 用例图状态
+  const [useCaseActors, setUseCaseActors] = useState<Actor[]>([]);
+  const [useCaseManualRelationships, setUseCaseManualRelationships] = useState<ManualRelationship[]>([]);
+  const [isUseCaseGenerated, setIsUseCaseGenerated] = useState(false); // 跟踪是否已生成用例图
+
+  // 关系选择器状态（用于编辑边的关系类型）
+  const [showRelationshipSelector, setShowRelationshipSelector] = useState(false);
+  const [editingEdge, setEditingEdge] = useState<string | null>(null);
+
   // Visibility State
   const [showAttributes, setShowAttributes] = useState(true);
   const [showRelationships, setShowRelationships] = useState(true);
+
+  // Export Dialog State
+  const [showExportDialog, setShowExportDialog] = useState(false);
 
   // Selection State
   const [selectedNodes, setSelectedNodes] = useState<string[]>([]);
@@ -104,9 +181,120 @@ function FlowEditor() {
   const { fitView, getNodes, getEdges, setNodes: setReactFlowNodes, setEdges: setReactFlowEdges, screenToFlowPosition } = useReactFlow();
 
   const onConnect = useCallback(
-    (params: Connection) => setEdges((eds) => addEdge({ ...params, type: 'floating' }, eds)),
-    [setEdges]
+    (params: Connection) => {
+      if (diagramType === 'usecase' && params.source && params.target) {
+        // 用例图：保存到手动关系状态，触发自动重新生成
+        const newRelationship: ManualRelationship = {
+          id: `manual-rel-${Date.now()}`,
+          sourceId: params.source,
+          targetId: params.target,
+          relationshipType: 'association'
+        };
+        setUseCaseManualRelationships(prev => [...prev, newRelationship]);
+      } else {
+        // ER图：直接添加边
+        const newEdge = {
+          ...params,
+          type: 'floating',
+          id: `edge-${params.source}-${params.target}-${Date.now()}`,
+        };
+        setEdges((eds) => addEdge(newEdge, eds));
+      }
+    },
+    [setEdges, diagramType, setUseCaseManualRelationships]
   );
+
+  // 保存历史记录（自动监听变化，但移动元素时不保存）
+  const saveToHistory = useCallback((currentNodes: Node[], currentEdges: Edge[]) => {
+    if (isUndoRedoRef.current) {
+      isUndoRedoRef.current = false;
+      return;
+    }
+
+    // 只比较节点ID、边ID和节点数据（不比较位置），用于判断结构是否变化
+    const stateKey = JSON.stringify({
+      nodeIds: currentNodes.map(n => n.id).sort(),
+      edgeIds: currentEdges.map(e => e.id).sort(),
+      nodeData: currentNodes.map(n => ({ id: n.id, data: n.data }))
+    });
+
+    // 如果结构没有变化，不保存
+    if (stateKey === lastSavedStateRef.current) {
+      return;
+    }
+
+    lastSavedStateRef.current = stateKey;
+
+    const newState: HistoryState = {
+      nodes: JSON.parse(JSON.stringify(currentNodes)),
+      edges: JSON.parse(JSON.stringify(currentEdges))
+    };
+
+    setHistory(prev => {
+      // 如果当前不在历史末尾，截断后面的历史
+      const newHistory = prev.slice(0, historyIndexRef.current + 1);
+      newHistory.push(newState);
+
+      // 限制历史记录大小
+      if (newHistory.length > MAX_HISTORY_SIZE) {
+        return newHistory.slice(-MAX_HISTORY_SIZE);
+      }
+      return newHistory;
+    });
+
+    const newIndex = Math.min(historyIndexRef.current + 1, MAX_HISTORY_SIZE - 1);
+    historyIndexRef.current = newIndex;
+    setHistoryIndex(newIndex);
+  }, []);
+
+  // 撤销
+  const handleUndo = useCallback(() => {
+    if (historyIndexRef.current <= 0) return;
+
+    setHistory(prev => {
+      const newIndex = historyIndexRef.current - 1;
+      const previousState = prev[newIndex];
+
+      if (previousState) {
+        isUndoRedoRef.current = true;
+        setNodes(previousState.nodes);
+        setEdges(previousState.edges);
+        historyIndexRef.current = newIndex;
+        setHistoryIndex(newIndex);
+      }
+      return prev;
+    });
+  }, [setNodes, setEdges]);
+
+  // 重做
+  const handleRedo = useCallback(() => {
+    setHistory(prev => {
+      if (historyIndexRef.current >= prev.length - 1) return prev;
+
+      const newIndex = historyIndexRef.current + 1;
+      const nextState = prev[newIndex];
+
+      if (nextState) {
+        isUndoRedoRef.current = true;
+        setNodes(nextState.nodes);
+        setEdges(nextState.edges);
+        historyIndexRef.current = newIndex;
+        setHistoryIndex(newIndex);
+      }
+      return prev;
+    });
+  }, [setNodes, setEdges]);
+
+  // 计算是否可以撤销/重做
+  const canUndo = historyIndex > 0;
+  const canRedo = historyIndex < history.length - 1;
+
+  // 监听节点和边的变化，自动保存历史（移动元素时不保存）
+  useEffect(() => {
+    if (nodes.length > 0 || edges.length > 0) {
+      saveToHistory(nodes, edges);
+    }
+  }, [nodes, edges, saveToHistory]);
 
   // 磁吸对齐功能
   const magneticSnap = useCallback((position: { x: number; y: number }, nodeWidth: number, nodeHeight: number, allNodes: Node[]) => {
@@ -173,7 +361,8 @@ function FlowEditor() {
             .map(n => n.id);
     }
 
-    if (followerIds.length > 0) {
+    // 对于用例图节点，初始化 dragRef 但不需要 followers
+    if (followerIds.length > 0 || node.type === UseCaseNodeType.ACTOR || node.type === UseCaseNodeType.USECASE || node.type === UseCaseNodeType.BOUNDARY) {
         // Snapshot their positions
         const followerSnapshots = followerIds.reduce((acc, id) => {
             const n = nodes.find(n => n.id === id);
@@ -194,12 +383,24 @@ function FlowEditor() {
   const onNodeDrag = (_: React.MouseEvent, node: Node) => {
     if (dragRef.current && dragRef.current.nodeId === node.id) {
         // 应用磁吸对齐
-        const nodeWidth = node.width || (node.type === NodeType.ENTITY ? 160 :
-                                        node.type === NodeType.ATTRIBUTE ? 120 :
-                                        node.type === NodeType.RELATIONSHIP ? 64 : 30);
-        const nodeHeight = node.height || (node.type === NodeType.ENTITY ? 50 :
-                                          node.type === NodeType.ATTRIBUTE ? 60 :
-                                          node.type === NodeType.RELATIONSHIP ? 64 : 20);
+        const nodeWidth = node.width || (
+          node.type === NodeType.ENTITY ? 160 :
+          node.type === NodeType.ATTRIBUTE ? 120 :
+          node.type === NodeType.RELATIONSHIP ? 64 :
+          node.type === UseCaseNodeType.ACTOR ? 80 :
+          node.type === UseCaseNodeType.USECASE ? 120 :
+          node.type === UseCaseNodeType.BOUNDARY ? 400 :
+          30
+        );
+        const nodeHeight = node.height || (
+          node.type === NodeType.ENTITY ? 50 :
+          node.type === NodeType.ATTRIBUTE ? 60 :
+          node.type === NodeType.RELATIONSHIP ? 64 :
+          node.type === UseCaseNodeType.ACTOR ? 80 :
+          node.type === UseCaseNodeType.USECASE ? 40 :
+          node.type === UseCaseNodeType.BOUNDARY ? 200 :
+          20
+        );
 
         const otherNodes = nodes.filter(n => n.id !== node.id && !dragRef.current?.followers[n.id]);
         const snappedPosition = magneticSnap(node.position, nodeWidth, nodeHeight, otherNodes);
@@ -275,6 +476,16 @@ function FlowEditor() {
   const onSelectionStart = useCallback((event: React.MouseEvent) => {
     // 检查是否点击在空白区域（不是节点或其他UI元素）
     const target = event.target as HTMLElement;
+
+    // 检查是否点击了连接点
+    const isHandle = target.classList.contains('react-flow__handle') ||
+                     target.closest('.react-flow__handle');
+
+    if (isHandle) {
+      // 如果点击的是连接点，不启动选择框
+      return;
+    }
+
     const isEmptyArea = target.classList.contains('react-flow__pane') ||
                        target.classList.contains('react-flow__renderer') ||
                        target.closest('.react-flow__pane');
@@ -415,11 +626,15 @@ function FlowEditor() {
     const finalNodesToDelete = Array.from(allNodesToDelete);
     console.log('最终要删除的节点:', finalNodesToDelete);
 
-    // 删除节点和相关边
-    setNodes(prev => prev.filter(node => !finalNodesToDelete.includes(node.id)));
-    setEdges(prev => prev.filter(edge =>
+    // 计算删除后的新状态
+    const newNodes = nodes.filter(node => !finalNodesToDelete.includes(node.id));
+    const newEdges = edges.filter(edge =>
       !finalNodesToDelete.includes(edge.source) && !finalNodesToDelete.includes(edge.target)
-    ));
+    );
+
+    // 删除节点和相关边
+    setNodes(newNodes);
+    setEdges(newEdges);
   }, [nodes, edges, setNodes, setEdges]);
 
   // 级联删除函数：完整的级联删除逻辑（用于按钮删除）
@@ -480,11 +695,15 @@ function FlowEditor() {
     const finalNodesToDelete = Array.from(allNodesToDelete);
     console.log('最终要删除的节点:', finalNodesToDelete);
 
-    // 删除节点和相关边
-    setNodes(prev => prev.filter(node => !finalNodesToDelete.includes(node.id)));
-    setEdges(prev => prev.filter(edge =>
+    // 计算删除后的新状态
+    const newNodes = nodes.filter(node => !finalNodesToDelete.includes(node.id));
+    const newEdges = edges.filter(edge =>
       !finalNodesToDelete.includes(edge.source) && !finalNodesToDelete.includes(edge.target)
-    ));
+    );
+
+    // 删除节点和相关边
+    setNodes(newNodes);
+    setEdges(newEdges);
   }, [nodes, edges, setNodes, setEdges]);
 
   // 键盘快捷键支持
@@ -499,20 +718,34 @@ function FlowEditor() {
         setSelectedNodes([]);
         setSelectionBox(null);
       } else if (event.key === 'a' && (event.ctrlKey || event.metaKey)) {
-        // Ctrl/Cmd + A: 全选
+        // Ctrl/Cmd + A: 全选节点（但不拦截输入框的全选）
+        const target = event.target as HTMLElement;
+        const isInputElement = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
+
+        if (!isInputElement) {
+          event.preventDefault();
+          const allVisibleNodeIds = nodes.filter(node => {
+            if (!showAttributes && node.type === NodeType.ATTRIBUTE) return false;
+            if (!showRelationships && (node.type === NodeType.RELATIONSHIP || node.type === NodeType.CARDINALITY)) return false;
+            return true;
+          }).map(node => node.id);
+          setSelectedNodes(allVisibleNodeIds);
+        }
+      } else if (event.key === 'z' && (event.ctrlKey || event.metaKey) && !event.shiftKey) {
+        // Ctrl/Cmd + Z: 撤销
         event.preventDefault();
-        const allVisibleNodeIds = nodes.filter(node => {
-          if (!showAttributes && node.type === NodeType.ATTRIBUTE) return false;
-          if (!showRelationships && (node.type === NodeType.RELATIONSHIP || node.type === NodeType.CARDINALITY)) return false;
-          return true;
-        }).map(node => node.id);
-        setSelectedNodes(allVisibleNodeIds);
+        handleUndo();
+      } else if ((event.key === 'y' && (event.ctrlKey || event.metaKey)) ||
+                 (event.key === 'z' && (event.ctrlKey || event.metaKey) && event.shiftKey)) {
+        // Ctrl/Cmd + Y 或 Ctrl/Cmd + Shift + Z: 重做
+        event.preventDefault();
+        handleRedo();
       }
     };
 
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [selectedNodes, nodes, showAttributes, showRelationships, setNodes, setEdges, cascadeDeleteNodes]);
+  }, [selectedNodes, nodes, showAttributes, showRelationships, setNodes, setEdges, cascadeDeleteNodes, handleUndo, handleRedo]);
 
   const handleGenerate = () => {
     try {
@@ -555,7 +788,7 @@ function FlowEditor() {
             source: entityNodeId,
             target: attrNodeId,
             type: 'floating',
-            style: { stroke: '#64748b' },
+            style: { stroke: '#000000' },
           });
         });
       });
@@ -617,7 +850,7 @@ function FlowEditor() {
             source: sourceEntityId,
             target: relNodeId,
             type: 'floating',
-            style: { stroke: '#f97316', strokeWidth: 2 },
+            style: { stroke: '#000000', strokeWidth: 2 },
           });
 
           newEdges.push({
@@ -625,15 +858,45 @@ function FlowEditor() {
             source: relNodeId,
             target: targetEntityId,
             type: 'floating',
-            style: { stroke: '#f97316', strokeWidth: 2 },
+            style: { stroke: '#000000', strokeWidth: 2 },
           });
         });
       });
 
-      setNodes(newNodes);
-      setEdges(newEdges);
+      // 先进行布局计算，再设置节点和边
+      const { nodes: layoutedNodes, edges: layoutedEdges } = getLayoutedElements(
+        newNodes,
+        newEdges
+      );
 
-      setTimeout(() => handleLayout(newNodes, newEdges), 50);
+      // 暂时禁用历史记录保存
+      isUndoRedoRef.current = true;
+
+      setNodes(layoutedNodes);
+      setEdges(layoutedEdges);
+
+      // 生成后保存初始历史状态
+      setTimeout(() => {
+        const initialState: HistoryState = {
+          nodes: JSON.parse(JSON.stringify(layoutedNodes)),
+          edges: JSON.parse(JSON.stringify(layoutedEdges))
+        };
+        setHistory([initialState]);
+        setHistoryIndex(0);
+        historyIndexRef.current = 0;
+
+        const stateKey = JSON.stringify({
+          nodeIds: layoutedNodes.map(n => n.id).sort(),
+          edgeIds: layoutedEdges.map(e => e.id).sort(),
+          nodeData: layoutedNodes.map(n => ({ id: n.id, data: n.data }))
+        });
+        lastSavedStateRef.current = stateKey;
+
+        // 重新启用历史记录保存
+        isUndoRedoRef.current = false;
+
+        fitView({ padding: 0.2 });
+      }, 100);
 
     } catch (error) {
       alert("解析SQL出错，请检查语法。");
@@ -669,13 +932,629 @@ function FlowEditor() {
     setTimeout(() => fitView({ padding: 0.2 }), 100);
   };
 
+  // 从手动编辑生成 ER 图
+  const handleGenerateFromManual = () => {
+    if (manualEntities.length === 0) {
+      alert('请先添加至少一个实体');
+      return;
+    }
+
+    const newNodes: Node[] = [];
+    const newEdges: Edge[] = [];
+
+    // 创建实体和属性节点
+    manualEntities.forEach((entity) => {
+      const entityNodeId = `entity-${entity.id}`;
+      newNodes.push({
+        id: entityNodeId,
+        type: NodeType.ENTITY,
+        data: {
+          label: entity.label,
+          onLabelChange: (newLabel: string) => updateNodeLabel(entityNodeId, newLabel)
+        },
+        position: { x: 0, y: 0 },
+      });
+
+      entity.columns.forEach((col) => {
+        const attrNodeId = `attr-${col.id}`;
+        newNodes.push({
+          id: attrNodeId,
+          type: NodeType.ATTRIBUTE,
+          data: {
+            label: col.label,
+            isPrimaryKey: col.isPrimaryKey,
+            onLabelChange: (newLabel: string) => updateNodeLabel(attrNodeId, newLabel)
+          },
+          position: { x: 0, y: 0 },
+        });
+
+        newEdges.push({
+          id: `link-${entityNodeId}-${attrNodeId}`,
+          source: entityNodeId,
+          target: attrNodeId,
+          type: 'floating',
+          style: { stroke: '#000000' },
+        });
+      });
+    });
+
+    // 创建关系节点
+    manualRelationships.forEach((rel, index) => {
+      const sourceEntityId = `entity-${rel.sourceEntity}`;
+      const targetEntityId = `entity-${rel.targetEntity}`;
+      const relNodeId = `rel-manual-${rel.id}`;
+
+      // 创建关系节点
+      newNodes.push({
+        id: relNodeId,
+        type: NodeType.RELATIONSHIP,
+        data: {
+          label: rel.relationshipName,
+          onLabelChange: (newLabel: string) => updateNodeLabel(relNodeId, newLabel)
+        },
+        position: { x: 0, y: 0 },
+      });
+
+      // 创建源端基数标签节点
+      const sourceCardinalityId = `card-source-${relNodeId}`;
+      newNodes.push({
+        id: sourceCardinalityId,
+        type: NodeType.CARDINALITY,
+        data: {
+          label: rel.sourceCardinality,
+          onLabelChange: (newLabel: string) => updateNodeLabel(sourceCardinalityId, newLabel)
+        },
+        position: { x: 0, y: 0 },
+      });
+
+      // 创建目标端基数标签节点
+      const targetCardinalityId = `card-target-${relNodeId}`;
+      newNodes.push({
+        id: targetCardinalityId,
+        type: NodeType.CARDINALITY,
+        data: {
+          label: rel.targetCardinality,
+          onLabelChange: (newLabel: string) => updateNodeLabel(targetCardinalityId, newLabel)
+        },
+        position: { x: 0, y: 0 },
+      });
+
+      // 创建连接线
+      newEdges.push({
+        id: `link-${sourceEntityId}-${relNodeId}`,
+        source: sourceEntityId,
+        target: relNodeId,
+        type: 'floating',
+        style: { stroke: '#000000', strokeWidth: 2 },
+      });
+
+      newEdges.push({
+        id: `link-${relNodeId}-${targetEntityId}`,
+        source: relNodeId,
+        target: targetEntityId,
+        type: 'floating',
+        style: { stroke: '#000000', strokeWidth: 2 },
+      });
+    });
+
+    // 先进行布局计算，再设置节点和边
+    const { nodes: layoutedNodes, edges: layoutedEdges } = getLayoutedElements(
+      newNodes,
+      newEdges
+    );
+
+    // 暂时禁用历史记录保存
+    isUndoRedoRef.current = true;
+
+    setNodes(layoutedNodes);
+    setEdges(layoutedEdges);
+    setParsedData(manualEntities);
+
+    // 生成后保存初始历史状态
+    setTimeout(() => {
+      const initialState: HistoryState = {
+        nodes: JSON.parse(JSON.stringify(layoutedNodes)),
+        edges: JSON.parse(JSON.stringify(layoutedEdges))
+      };
+      setHistory([initialState]);
+      setHistoryIndex(0);
+      historyIndexRef.current = 0;
+
+      const stateKey = JSON.stringify({
+        nodeIds: layoutedNodes.map(n => n.id).sort(),
+        edgeIds: layoutedEdges.map(e => e.id).sort(),
+        nodeData: layoutedNodes.map(n => ({ id: n.id, data: n.data }))
+      });
+      lastSavedStateRef.current = stateKey;
+
+      // 重新启用历史记录保存
+      isUndoRedoRef.current = false;
+
+      fitView({ padding: 0.2 });
+    }, 100);
+  };
+
+  // 从 SQL 解析结果同步到手动编辑
+  const syncToManualEdit = useCallback(() => {
+    if (parsedData.length > 0) {
+      setManualEntities([...parsedData]);
+      // 从外键关系生成关系数据
+      const relationships: Relationship[] = [];
+      parsedData.forEach((table) => {
+        table.foreignKeys.forEach((fk, index) => {
+          const targetTable = parsedData.find(t => t.name.toLowerCase() === fk.targetTable.toLowerCase());
+          if (targetTable) {
+            relationships.push({
+              id: `rel-${table.id}-${targetTable.id}-${index}`,
+              sourceEntity: table.id,
+              targetEntity: targetTable.id,
+              relationshipName: '关联',
+              sourceCardinality: 'n',
+              targetCardinality: '1'
+            });
+          }
+        });
+      });
+      setManualRelationships(relationships);
+    }
+  }, [parsedData]);
+
+  // 当解析数据变化时，同步到手动编辑
+  useEffect(() => {
+    syncToManualEdit();
+  }, [parsedData, syncToManualEdit]);
+
+  // 实时更新节点图 - 当手动编辑数据变化时
+  useEffect(() => {
+    // 只在手动编辑模式下且有数据时更新
+    if (editMode !== 'manual') return;
+    if (manualEntities.length === 0 && manualRelationships.length === 0) return;
+
+    // 保存现有节点的位置
+    const existingPositions: Record<string, { x: number; y: number }> = {};
+    nodes.forEach(node => {
+      existingPositions[node.id] = node.position;
+    });
+
+    const newNodes: Node[] = [];
+    const newEdges: Edge[] = [];
+
+    // 创建实体和属性节点
+    manualEntities.forEach((entity) => {
+      const entityNodeId = `entity-${entity.id}`;
+      const existingPos = existingPositions[entityNodeId];
+
+      newNodes.push({
+        id: entityNodeId,
+        type: NodeType.ENTITY,
+        data: {
+          label: entity.label,
+          onLabelChange: (newLabel: string) => updateNodeLabel(entityNodeId, newLabel)
+        },
+        position: existingPos || { x: 0, y: 0 },
+      });
+
+      entity.columns.forEach((col) => {
+        const attrNodeId = `attr-${col.id}`;
+        const existingAttrPos = existingPositions[attrNodeId];
+
+        newNodes.push({
+          id: attrNodeId,
+          type: NodeType.ATTRIBUTE,
+          data: {
+            label: col.label,
+            isPrimaryKey: col.isPrimaryKey,
+            onLabelChange: (newLabel: string) => updateNodeLabel(attrNodeId, newLabel)
+          },
+          position: existingAttrPos || { x: 0, y: 0 },
+        });
+
+        newEdges.push({
+          id: `link-${entityNodeId}-${attrNodeId}`,
+          source: entityNodeId,
+          target: attrNodeId,
+          type: 'floating',
+          style: { stroke: '#000000' },
+        });
+      });
+    });
+
+    // 创建关系节点
+    manualRelationships.forEach((rel) => {
+      const sourceEntityId = `entity-${rel.sourceEntity}`;
+      const targetEntityId = `entity-${rel.targetEntity}`;
+      const relNodeId = `rel-manual-${rel.id}`;
+
+      // 检查源和目标实体是否存在
+      const sourceExists = newNodes.find(n => n.id === sourceEntityId);
+      const targetExists = newNodes.find(n => n.id === targetEntityId);
+      if (!sourceExists || !targetExists) return;
+
+      const existingRelPos = existingPositions[relNodeId];
+
+      // 创建关系节点
+      newNodes.push({
+        id: relNodeId,
+        type: NodeType.RELATIONSHIP,
+        data: {
+          label: rel.relationshipName,
+          onLabelChange: (newLabel: string) => updateNodeLabel(relNodeId, newLabel)
+        },
+        position: existingRelPos || { x: 0, y: 0 },
+      });
+
+      // 创建源端基数标签节点
+      const sourceCardinalityId = `card-source-${relNodeId}`;
+      const existingSourceCardPos = existingPositions[sourceCardinalityId];
+      newNodes.push({
+        id: sourceCardinalityId,
+        type: NodeType.CARDINALITY,
+        data: {
+          label: rel.sourceCardinality,
+          onLabelChange: (newLabel: string) => updateNodeLabel(sourceCardinalityId, newLabel)
+        },
+        position: existingSourceCardPos || { x: 0, y: 0 },
+      });
+
+      // 创建目标端基数标签节点
+      const targetCardinalityId = `card-target-${relNodeId}`;
+      const existingTargetCardPos = existingPositions[targetCardinalityId];
+      newNodes.push({
+        id: targetCardinalityId,
+        type: NodeType.CARDINALITY,
+        data: {
+          label: rel.targetCardinality,
+          onLabelChange: (newLabel: string) => updateNodeLabel(targetCardinalityId, newLabel)
+        },
+        position: existingTargetCardPos || { x: 0, y: 0 },
+      });
+
+      // 创建连接线
+      newEdges.push({
+        id: `link-${sourceEntityId}-${relNodeId}`,
+        source: sourceEntityId,
+        target: relNodeId,
+        type: 'floating',
+        style: { stroke: '#000000', strokeWidth: 2 },
+      });
+
+      newEdges.push({
+        id: `link-${relNodeId}-${targetEntityId}`,
+        source: relNodeId,
+        target: targetEntityId,
+        type: 'floating',
+        style: { stroke: '#000000', strokeWidth: 2 },
+      });
+    });
+
+    // 检查是否有新节点需要布局
+    const hasNewNodes = newNodes.some(node => !existingPositions[node.id]);
+
+    setNodes(newNodes);
+    setEdges(newEdges);
+
+    // 只有当有新节点时才重新布局
+    if (hasNewNodes && newNodes.length > 0) {
+      setTimeout(() => handleLayout(newNodes, newEdges), 50);
+    }
+  }, [manualEntities, manualRelationships, editMode]);
+
+  // 从用例图数据生成节点和边
+  const handleGenerateUseCase = () => {
+    if (useCaseActors.length === 0) {
+      alert('请先添加至少一个参与者');
+      return;
+    }
+
+    const newNodes: Node[] = [];
+    const newEdges: Edge[] = [];
+
+    // 递归计算用例树的总数量（用于计算边界高度）
+    const countUseCases = (useCase: UseCase): number => {
+      let count = 1;
+      if (useCase.children && useCase.children.length > 0) {
+        count += useCase.children.reduce((sum, child) => sum + countUseCases(child), 0);
+      }
+      return count;
+    };
+
+    // 递归创建用例节点
+    const createUseCaseNodes = (
+      useCase: UseCase,
+      actorNodeId: string,
+      parentUseCaseId: string | null,
+      parentNodeId: string | undefined,
+      offsetX: number,
+      offsetY: number,
+      depth: number
+    ) => {
+      const useCaseNodeId = useCase.id;
+
+      // 创建用例节点
+      newNodes.push({
+        id: useCaseNodeId,
+        type: UseCaseNodeType.USECASE,
+        data: {
+          label: useCase.name,
+          relationshipType: useCase.relationshipType,
+        },
+        position: { x: offsetX, y: offsetY },
+        parentNode: parentNodeId,
+      });
+
+      // 创建连接
+      if (depth === 0) {
+        // 顶层用例：从参与者到用例的连接
+        const edgeStyle = getEdgeStyleForRelationship(useCase.relationshipType);
+        newEdges.push({
+          id: `edge-${actorNodeId}-${useCaseNodeId}`,
+          source: actorNodeId,
+          target: useCaseNodeId,
+          type: 'floating',
+          ...edgeStyle,
+        });
+      } else if (parentUseCaseId) {
+        // 子用例：从父用例到子用例的连接
+        const edgeStyle = getEdgeStyleForRelationship(useCase.relationshipType);
+        newEdges.push({
+          id: `edge-${parentUseCaseId}-${useCaseNodeId}`,
+          source: parentUseCaseId,
+          target: useCaseNodeId,
+          type: 'floating',
+          ...edgeStyle,
+        });
+      }
+
+      let currentY = offsetY + 80;
+
+      // 如果用例有自己的边界，创建边界节点
+      if (useCase.hasBoundary && useCase.children && useCase.children.length > 0) {
+        const boundaryNodeId = `boundary-${useCase.id}`;
+        const childCount = countUseCases(useCase);
+
+        newNodes.push({
+          id: boundaryNodeId,
+          type: UseCaseNodeType.BOUNDARY,
+          data: {
+            label: useCase.boundaryName || '子系统',
+          },
+          position: { x: offsetX + 20, y: currentY },
+          style: {
+            width: 200,
+            height: childCount * 80 + 60,
+          },
+          parentNode: parentNodeId,
+        });
+
+        // 创建子用例（在边界内）
+        let childY = 40;
+        if (useCase.children) {
+          useCase.children.forEach((child) => {
+            createUseCaseNodes(
+              child,
+              actorNodeId,
+              useCaseNodeId,
+              boundaryNodeId,
+              40,
+              childY,
+              depth + 1
+            );
+            childY += 80;
+          });
+        }
+        currentY += childCount * 80 + 60;
+      } else if (useCase.children && useCase.children.length > 0) {
+        // 没有边界，直接创建子用例
+        useCase.children.forEach((child) => {
+          createUseCaseNodes(
+            child,
+            actorNodeId,
+            useCaseNodeId,
+            parentNodeId,
+            offsetX + 100,
+            currentY,
+            depth + 1
+          );
+          currentY += 80;
+        });
+      }
+    };
+
+    // 为每个参与者创建节点
+    useCaseActors.forEach((actor, actorIndex) => {
+      // 创建参与者节点
+      const actorNodeId = actor.id;
+      newNodes.push({
+        id: actorNodeId,
+        type: UseCaseNodeType.ACTOR,
+        data: {
+          label: actor.name,
+        },
+        position: { x: 100, y: actorIndex * 300 + 100 },
+      });
+
+      // 如果有边界，创建边界节点
+      if (actor.hasBoundary && actor.useCases.length > 0) {
+        const boundaryNodeId = `boundary-${actor.id}`;
+        const totalUseCases = actor.useCases.reduce((sum, uc) => sum + countUseCases(uc), 0);
+
+        newNodes.push({
+          id: boundaryNodeId,
+          type: UseCaseNodeType.BOUNDARY,
+          data: {
+            label: actor.boundaryName,
+          },
+          position: { x: 300, y: actorIndex * 300 + 50 },
+          style: {
+            width: 300,
+            height: totalUseCases * 80 + 60,
+          },
+        });
+
+        // 创建用例节点（在边界内）
+        let useCaseY = 40;
+        actor.useCases.forEach((useCase) => {
+          createUseCaseNodes(
+            useCase,
+            actorNodeId,
+            null,
+            boundaryNodeId,
+            40,
+            useCaseY,
+            0
+          );
+          useCaseY += countUseCases(useCase) * 80;
+        });
+      } else {
+        // 没有边界，直接创建用例节点
+        let useCaseY = actorIndex * 300 + 100;
+        actor.useCases.forEach((useCase) => {
+          createUseCaseNodes(
+            useCase,
+            actorNodeId,
+            null,
+            undefined,
+            400,
+            useCaseY,
+            0
+          );
+          useCaseY += countUseCases(useCase) * 80;
+        });
+      }
+    });
+
+    // 添加手动关系的边
+    useCaseManualRelationships.forEach((rel) => {
+      const edgeStyle = getEdgeStyleForRelationship(rel.relationshipType);
+      newEdges.push({
+        id: rel.id,
+        source: rel.sourceId,
+        target: rel.targetId,
+        type: 'floating',
+        data: { relationshipType: rel.relationshipType },
+        ...edgeStyle,
+      });
+    });
+
+    // 暂时禁用历史记录保存
+    isUndoRedoRef.current = true;
+
+    setNodes(newNodes);
+    setEdges(newEdges);
+
+    // 生成后保存初始历史状态
+    setTimeout(() => {
+      const initialState: HistoryState = {
+        nodes: JSON.parse(JSON.stringify(newNodes)),
+        edges: JSON.parse(JSON.stringify(newEdges))
+      };
+      setHistory([initialState]);
+      setHistoryIndex(0);
+      historyIndexRef.current = 0;
+
+      const stateKey = JSON.stringify({
+        nodeIds: newNodes.map(n => n.id).sort(),
+        edgeIds: newEdges.map(e => e.id).sort(),
+        nodeData: newNodes.map(n => ({ id: n.id, data: n.data }))
+      });
+      lastSavedStateRef.current = stateKey;
+
+      // 重新启用历史记录保存
+      isUndoRedoRef.current = false;
+
+      // 标记用例图已生成
+      setIsUseCaseGenerated(true);
+
+      fitView({ padding: 0.2 });
+    }, 100);
+  };
+
+  // 点击边进行编辑
+  const onEdgeClick = useCallback((_: React.MouseEvent, edge: Edge) => {
+    if (diagramType === 'usecase') {
+      setEditingEdge(edge.id);
+      setShowRelationshipSelector(true);
+    }
+  }, [diagramType]);
+
+  // 更新边的关系类型
+  const handleEdgeTypeUpdate = useCallback((type: 'association' | 'include' | 'extend' | 'generalization') => {
+    if (editingEdge) {
+      if (diagramType === 'usecase') {
+        // 用例图：更新手动关系状态
+        setUseCaseManualRelationships(prev =>
+          prev.map(rel =>
+            rel.id === editingEdge
+              ? { ...rel, relationshipType: type }
+              : rel
+          )
+        );
+      } else {
+        // ER图：直接更新边样式
+        const edgeStyle = getEdgeStyleForRelationship(type);
+        setEdges((eds) =>
+          eds.map((edge) =>
+            edge.id === editingEdge
+              ? { ...edge, data: { ...edge.data, relationshipType: type }, ...edgeStyle }
+              : edge
+          )
+        );
+      }
+    }
+    setShowRelationshipSelector(false);
+    setEditingEdge(null);
+  }, [editingEdge, setEdges, diagramType, setUseCaseManualRelationships]);
+
+  // 取消编辑
+  const handleCancelRelationship = useCallback(() => {
+    setShowRelationshipSelector(false);
+    setEditingEdge(null);
+  }, []);
+
+  // 实时更新用例图：当 useCaseActors 或 useCaseManualRelationships 变化且已生成过用例图时，自动重新生成
+  useEffect(() => {
+    if (isUseCaseGenerated && diagramType === 'usecase' && useCaseActors.length > 0) {
+      handleGenerateUseCase();
+    }
+  }, [useCaseActors, useCaseManualRelationships, diagramType, isUseCaseGenerated]);
+
   const handleClear = () => {
     if (confirm('确定要清空画布吗？')) {
       setNodes([]);
       setEdges([]);
       setParsedData([]);
+      setManualEntities([]);
+      setManualRelationships([]);
     }
   };
+
+  // 获取单个实体及其相关节点（用于批量导出）
+  const getEntityNodes = useCallback((entityId: string) => {
+    const entityNodeId = `entity-${entityId}`;
+    const entityNode = nodes.find(n => n.id === entityNodeId);
+    if (!entityNode) return { nodes: [], edges: [] };
+
+    // 找到与该实体相关的所有节点
+    const relatedNodeIds = new Set<string>([entityNodeId]);
+
+    // 找到连接到该实体的所有边
+    const relatedEdges = edges.filter(edge => {
+      if (edge.source === entityNodeId || edge.target === entityNodeId) {
+        const otherNodeId = edge.source === entityNodeId ? edge.target : edge.source;
+        const otherNode = nodes.find(n => n.id === otherNodeId);
+        // 只包含属性节点
+        if (otherNode?.type === NodeType.ATTRIBUTE) {
+          relatedNodeIds.add(otherNodeId);
+          return true;
+        }
+      }
+      return false;
+    });
+
+    const relatedNodes = nodes.filter(n => relatedNodeIds.has(n.id));
+
+    return { nodes: relatedNodes, edges: relatedEdges };
+  }, [nodes, edges]);
 
   // --- Filtering Logic ---
   const visibleNodes = useMemo(() => {
@@ -708,37 +1587,145 @@ function FlowEditor() {
       <div
         className={`${showSqlPanel ? 'w-1/3 min-w-[350px]' : 'w-0 overflow-hidden'} transition-all duration-300 bg-white border-r border-slate-200 flex flex-col shadow-lg z-20`}
       >
-        <div className="p-4 border-b border-slate-100 flex justify-between items-center bg-slate-50">
-          <h2 className="font-bold text-slate-700 flex items-center gap-2">
-            <Database size={18} />
-            SQL 输入
-          </h2>
-          <span className="text-xs text-slate-500">支持 MySQL/PostgreSQL 语法</span>
-        </div>
-
-        <div className="flex-1 p-0 relative">
-          <textarea
-            className="w-full h-full p-4 resize-none focus:outline-none font-mono text-sm text-slate-600 bg-white"
-            value={sqlInput}
-            onChange={(e) => setSqlInput(e.target.value)}
-            placeholder="在此粘贴 CREATE TABLE 语句..."
-          />
-        </div>
-
-        <div className="p-4 border-t border-slate-100 bg-slate-50">
+        {/* 图表类型切换 */}
+        <div className="flex border-b border-slate-200 bg-gradient-to-r from-blue-50 to-purple-50">
           <button
-            onClick={handleGenerate}
-            className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold shadow-md transition-all active:scale-95"
+            onClick={() => setDiagramType('er')}
+            className={`flex-1 py-3 px-4 text-sm font-medium transition-colors flex items-center justify-center gap-2 ${
+              diagramType === 'er'
+                ? 'text-blue-600 border-b-2 border-blue-600 bg-white'
+                : 'text-slate-500 hover:text-slate-700 hover:bg-white/50'
+            }`}
           >
-            生成 ER 图
+            <Database size={16} />
+            ER 图
           </button>
-          {/* <p className="text-xs text-slate-400 mt-2 text-center">优先使用 COMMENT 作为命名，否则使用字段名</p>
-          <p className="text-xs text-slate-400 mt-1 text-center">💡 双击节点可编辑名称</p>
-          <p className="text-xs text-slate-400 mt-1 text-center">🔢 基数标签可拖拽，跟随关系移动</p>
-          <p className="text-xs text-slate-400 mt-1 text-center">📏 拖拽时支持磁吸对齐</p>
-          <p className="text-xs text-slate-400 mt-1 text-center">🖱️ 拖拽画框多选，Ctrl+点击切换选择</p>
-          <p className="text-xs text-slate-400 mt-1 text-center">⌨️ Delete删除，Escape取消，Ctrl+A全选</p> */}
+          <button
+            onClick={() => setDiagramType('usecase')}
+            className={`flex-1 py-3 px-4 text-sm font-medium transition-colors flex items-center justify-center gap-2 ${
+              diagramType === 'usecase'
+                ? 'text-purple-600 border-b-2 border-purple-600 bg-white'
+                : 'text-slate-500 hover:text-slate-700 hover:bg-white/50'
+            }`}
+          >
+            <GitBranch size={16} />
+            用例图
+          </button>
         </div>
+
+        {/* ER图模式 */}
+        {diagramType === 'er' && (
+          <>
+            {/* 模式切换标签 */}
+            <div className="flex border-b border-slate-200">
+              <button
+                onClick={() => setEditMode('sql')}
+                className={`flex-1 py-3 px-4 text-sm font-medium transition-colors flex items-center justify-center gap-2 ${
+                  editMode === 'sql'
+                    ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50'
+                    : 'text-slate-500 hover:text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Database size={16} />
+                SQL 解析
+              </button>
+              <button
+                onClick={() => setEditMode('manual')}
+                className={`flex-1 py-3 px-4 text-sm font-medium transition-colors flex items-center justify-center gap-2 ${
+                  editMode === 'manual'
+                    ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50'
+                    : 'text-slate-500 hover:text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Edit3 size={16} />
+                节点修改
+              </button>
+            </div>
+
+            {/* SQL 输入模式 */}
+            {editMode === 'sql' && (
+          <>
+            <div className="p-4 border-b border-slate-100 bg-slate-50">
+              <p className="text-xs text-slate-500">支持 MySQL/PostgreSQL 语法，解析后可在节点修改中编辑</p>
+            </div>
+
+            <div className="flex-1 p-0 relative">
+              <textarea
+                className="w-full h-full p-4 resize-none focus:outline-none font-mono text-sm text-slate-600 bg-white"
+                value={sqlInput}
+                onChange={(e) => setSqlInput(e.target.value)}
+                placeholder="在此粘贴 CREATE TABLE 语句..."
+              />
+            </div>
+
+            <div className="p-4 border-t border-slate-100 bg-slate-50">
+              <button
+                onClick={handleGenerate}
+                className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold shadow-md transition-all active:scale-95"
+              >
+                生成 ER 图
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* 手动编辑模式 */}
+        {editMode === 'manual' && (
+          <div className="flex-1 flex flex-col overflow-hidden">
+            {/* 实体/关系标签切换 */}
+            <div className="flex border-b border-slate-200 bg-slate-50">
+              <button
+                onClick={() => setActiveTab('entities')}
+                className={`flex-1 py-2 px-3 text-xs font-medium transition-colors ${
+                  activeTab === 'entities'
+                    ? 'text-blue-600 border-b-2 border-blue-600 bg-white'
+                    : 'text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                实体和属性
+              </button>
+              <button
+                onClick={() => setActiveTab('relationships')}
+                className={`flex-1 py-2 px-3 text-xs font-medium transition-colors ${
+                  activeTab === 'relationships'
+                    ? 'text-blue-600 border-b-2 border-blue-600 bg-white'
+                    : 'text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                关联关系
+              </button>
+            </div>
+
+            {/* 编辑面板内容 */}
+            <div className="flex-1 overflow-hidden">
+              {activeTab === 'entities' ? (
+                <EntityEditor
+                  entities={manualEntities}
+                  onEntitiesChange={setManualEntities}
+                />
+              ) : (
+                <RelationshipEditor
+                  entities={manualEntities}
+                  relationships={manualRelationships}
+                  onRelationshipsChange={setManualRelationships}
+                />
+              )}
+            </div>
+          </div>
+        )}
+          </>
+        )}
+
+        {/* 用例图模式 */}
+        {diagramType === 'usecase' && (
+          <UseCaseEditor
+            actors={useCaseActors}
+            onActorsChange={setUseCaseActors}
+            manualRelationships={useCaseManualRelationships}
+            onManualRelationshipsChange={setUseCaseManualRelationships}
+            onGenerate={handleGenerateUseCase}
+          />
+        )}
       </div>
 
       <div className="flex-1 relative h-full">
@@ -769,13 +1756,16 @@ function FlowEditor() {
             onNodeClick={onNodeClick}
             onPaneClick={onPaneClick}
             onNodesDelete={onNodesDelete}
+            onEdgeClick={onEdgeClick}
             nodeTypes={nodeTypes}
             edgeTypes={edgeTypes}
             fitView
-            className="bg-slate-50"
+            className="bg-white"
             minZoom={0.1}
+            connectionMode="loose"
+            connectOnClick={false}
           >
-            <Background gap={20} color="#e2e8f0" />
+            <Background gap={20} color="#e5e5e5" />
             <Controls />
           </ReactFlow>
 
@@ -823,12 +1813,69 @@ function FlowEditor() {
         <Toolbar
           onAutoLayout={() => handleLayout()}
           onClear={handleClear}
+          onExport={() => setShowExportDialog(true)}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          canUndo={canUndo}
+          canRedo={canRedo}
           showAttributes={showAttributes}
           setShowAttributes={setShowAttributes}
           showRelationships={showRelationships}
           setShowRelationships={setShowRelationships}
         />
       </div>
+
+      {/* 导出对话框 */}
+      <ExportDialog
+        isOpen={showExportDialog}
+        onClose={() => setShowExportDialog(false)}
+        reactFlowWrapper={reactFlowWrapper}
+        entities={manualEntities.length > 0 ? manualEntities : parsedData}
+        nodes={nodes}
+        edges={edges}
+        getEntityNodes={getEntityNodes}
+      />
+
+      {/* 关系类型选择器 */}
+      {showRelationshipSelector && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={handleCancelRelationship}>
+          <div className="bg-white rounded-lg shadow-xl p-6 w-80" onClick={(e) => e.stopPropagation()}>
+            <h3 className="text-lg font-semibold mb-4 text-slate-700">选择关系类型</h3>
+            <div className="space-y-2">
+              <button
+                onClick={() => handleEdgeTypeUpdate('association')}
+                className="w-full py-2 px-4 text-left bg-slate-50 hover:bg-blue-50 rounded-lg transition-colors text-sm"
+              >
+                关联 (Association)
+              </button>
+              <button
+                onClick={() => handleEdgeTypeUpdate('include')}
+                className="w-full py-2 px-4 text-left bg-slate-50 hover:bg-blue-50 rounded-lg transition-colors text-sm"
+              >
+                包含 (&lt;&lt;include&gt;&gt;)
+              </button>
+              <button
+                onClick={() => handleEdgeTypeUpdate('extend')}
+                className="w-full py-2 px-4 text-left bg-slate-50 hover:bg-blue-50 rounded-lg transition-colors text-sm"
+              >
+                扩展 (&lt;&lt;extend&gt;&gt;)
+              </button>
+              <button
+                onClick={() => handleEdgeTypeUpdate('generalization')}
+                className="w-full py-2 px-4 text-left bg-slate-50 hover:bg-blue-50 rounded-lg transition-colors text-sm"
+              >
+                泛化 (Generalization)
+              </button>
+            </div>
+            <button
+              onClick={handleCancelRelationship}
+              className="mt-4 w-full py-2 px-4 bg-slate-200 hover:bg-slate-300 rounded-lg transition-colors text-sm"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
