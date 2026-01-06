@@ -5,9 +5,30 @@ import JSZip from 'jszip';
 import { saveAs } from 'file-saver';
 import { Node, Edge } from 'reactflow';
 import { ParsedTable, NodeType } from '../types';
+import { UseCaseNodeType } from '../types/usecase';
 
 // 生成 draw.io XML 格式
-const generateDrawioXML = (nodes: Node[], edges: Edge[]): string => {
+const generateDrawioXML = (
+  nodes: Node[],
+  edges: Edge[],
+  showAttributes: boolean = true,
+  showRelationships: boolean = true
+): string => {
+  // 过滤掉被隐藏的节点
+  const visibleNodes = nodes.filter(node => {
+    if (!showAttributes && node.type === NodeType.ATTRIBUTE) return false;
+    if (!showRelationships && (node.type === NodeType.RELATIONSHIP || node.type === NodeType.CARDINALITY)) return false;
+    return true;
+  });
+
+  // 获取可见节点的ID集合
+  const visibleNodeIds = new Set(visibleNodes.map(n => n.id));
+
+  // 过滤掉连接到被隐藏节点的边
+  const visibleEdges = edges.filter(edge =>
+    visibleNodeIds.has(edge.source) && visibleNodeIds.has(edge.target)
+  );
+
   // draw.io 使用 mxGraph XML 格式
   let xml = '<?xml version="1.0" encoding="UTF-8"?>\n';
   xml += '<mxfile host="app.diagrams.net" modified="' + new Date().toISOString() + '" agent="ER Diagram Generator" version="22.0.0">\n';
@@ -20,7 +41,7 @@ const generateDrawioXML = (nodes: Node[], edges: Edge[]): string => {
   let cellId = 2;
 
   // 创建节点
-  nodes.forEach(node => {
+  visibleNodes.forEach(node => {
     const x = node.position.x;
     const y = node.position.y;
     let width = 160;
@@ -28,6 +49,7 @@ const generateDrawioXML = (nodes: Node[], edges: Edge[]): string => {
     let style = '';
     let value = node.data.label || '';
 
+    // ER图节点类型
     if (node.type === NodeType.ENTITY) {
       // 实体节点：矩形
       width = 160;
@@ -52,6 +74,23 @@ const generateDrawioXML = (nodes: Node[], edges: Edge[]): string => {
       height = 30;
       style = 'text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=12;';
     }
+    // 用例图节点类型
+    else if (node.type === UseCaseNodeType.ACTOR) {
+      // 参与者：UML Actor图形（小人）
+      width = 60;
+      height = 120;
+      style = 'shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;html=1;fillColor=#ffffff;strokeColor=#000000;fontSize=12;';
+    } else if (node.type === UseCaseNodeType.USECASE) {
+      // 用例：椭圆
+      width = 140;
+      height = 80;
+      style = 'ellipse;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#000000;fontSize=12;';
+    } else if (node.type === UseCaseNodeType.BOUNDARY) {
+      // 边界：矩形框
+      width = node.width || 400;
+      height = node.height || 300;
+      style = 'rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontSize=14;fontStyle=1;dashed=1;dashPattern=8 8;align=left;verticalAlign=top;spacingLeft=10;spacingTop=5;';
+    }
 
     xml += `        <mxCell id="${cellId}" value="${escapeXml(value)}" style="${style}" vertex="1" parent="1">\n`;
     xml += `          <mxGeometry x="${x}" y="${y}" width="${width}" height="${height}" as="geometry" />\n`;
@@ -63,16 +102,45 @@ const generateDrawioXML = (nodes: Node[], edges: Edge[]): string => {
   });
 
   // 创建边
-  edges.forEach(edge => {
-    const sourceNode = nodes.find(n => n.id === edge.source);
-    const targetNode = nodes.find(n => n.id === edge.target);
+  visibleEdges.forEach(edge => {
+    const sourceNode = visibleNodes.find(n => n.id === edge.source);
+    const targetNode = visibleNodes.find(n => n.id === edge.target);
 
     if (sourceNode && targetNode) {
       const sourceId = (sourceNode as any)._drawioId;
       const targetId = (targetNode as any)._drawioId;
 
-      xml += `        <mxCell id="${cellId}" value="" style="endArrow=none;html=1;rounded=0;strokeColor=#000000;" edge="1" parent="1" source="${sourceId}" target="${targetId}">\n`;
-      xml += '          <mxGeometry relative="1" as="geometry" />\n';
+      // 根据关系类型设置边的样式
+      let edgeStyle = 'html=1;rounded=0;strokeColor=#000000;';
+      let edgeLabel = '';
+      const relationshipType = edge.data?.relationshipType;
+
+      if (relationshipType === 'include') {
+        // 包含关系：虚线 + 实心箭头 + <<include>>标签
+        edgeStyle = 'html=1;rounded=0;dashed=1;dashPattern=5 5;endArrow=classic;endFill=1;strokeColor=#000000;fontSize=11;';
+        edgeLabel = '<<include>>';
+      } else if (relationshipType === 'extend') {
+        // 扩展关系：虚线 + 实心箭头 + <<extend>>标签
+        edgeStyle = 'html=1;rounded=0;dashed=1;dashPattern=5 5;endArrow=classic;endFill=1;strokeColor=#000000;fontSize=11;';
+        edgeLabel = '<<extend>>';
+      } else if (relationshipType === 'generalization') {
+        // 泛化关系：实线 + 空心三角箭头
+        edgeStyle = 'html=1;rounded=0;endArrow=block;endFill=0;strokeColor=#000000;';
+      } else if (relationshipType === 'association') {
+        // 关联关系：实线 + 实心箭头
+        edgeStyle = 'html=1;rounded=0;endArrow=classic;endFill=1;strokeColor=#000000;';
+      } else {
+        // 默认样式（ER图的边）
+        edgeStyle = 'html=1;rounded=0;endArrow=none;strokeColor=#000000;';
+      }
+
+      xml += `        <mxCell id="${cellId}" value="${escapeEdgeLabel(edgeLabel)}" style="${edgeStyle}" edge="1" parent="1" source="${sourceId}" target="${targetId}">\n`;
+      if (edgeLabel) {
+        // 如果有标签，不需要偏移，让标签显示在线上
+        xml += '          <mxGeometry relative="1" as="geometry" />\n';
+      } else {
+        xml += '          <mxGeometry relative="1" as="geometry" />\n';
+      }
       xml += '        </mxCell>\n';
       cellId++;
     }
@@ -94,6 +162,14 @@ const escapeXml = (text: string): string => {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
+};
+
+// 用于边标签的双重转义函数（因为draw.io会在html=1模式下解析两次）
+const escapeEdgeLabel = (text: string): string => {
+  return text
+    .replace(/&/g, '&amp;amp;')
+    .replace(/</g, '&amp;lt;')
+    .replace(/>/g, '&amp;gt;');
 };
 
 // Canvas绘制工具函数
@@ -188,6 +264,9 @@ interface ExportDialogProps {
   nodes: Node[];
   edges: Edge[];
   getEntityNodes: (entityId: string) => { nodes: Node[]; edges: Edge[] };
+  showAttributes: boolean;
+  showRelationships: boolean;
+  diagramType?: 'er' | 'usecase';
 }
 
 type ExportFormat = 'png' | 'svg' | 'drawio';
@@ -201,13 +280,23 @@ const ExportDialog: React.FC<ExportDialogProps> = ({
   entities,
   nodes,
   edges,
-  getEntityNodes
+  getEntityNodes,
+  showAttributes,
+  showRelationships,
+  diagramType = 'er'
 }) => {
   const [format, setFormat] = useState<ExportFormat>('png');
   const [exportMode, setExportMode] = useState<ExportMode>('full');
   const [background, setBackground] = useState<BackgroundType>('white');
   const [isExporting, setIsExporting] = useState(false);
   const [progress, setProgress] = useState(0);
+
+  // 当切换到用例图模式时，重置为整体导出
+  React.useEffect(() => {
+    if (diagramType === 'usecase' && exportMode === 'batch') {
+      setExportMode('full');
+    }
+  }, [diagramType, exportMode]);
 
   // 导出整体图片或 draw.io 文件
   const exportFullImage = useCallback(async () => {
@@ -220,7 +309,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({
       // 如果是 draw.io 格式，直接生成 XML
       if (format === 'drawio') {
         setProgress(50);
-        const xml = generateDrawioXML(nodes, edges);
+        const xml = generateDrawioXML(nodes, edges, showAttributes, showRelationships);
         setProgress(100);
 
         // 下载文件
@@ -281,7 +370,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({
       setIsExporting(false);
       setProgress(0);
     }
-  }, [reactFlowWrapper, format, background, nodes, edges, onClose]);
+  }, [reactFlowWrapper, format, background, nodes, edges, onClose, showAttributes, showRelationships]);
 
   // 使用Canvas绘制单个实体ER图
   const renderEntityToCanvas = useCallback((
@@ -466,7 +555,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({
           if (format === 'drawio') {
             // 为每个实体生成单独的 draw.io 文件
             const { nodes: entityNodes, edges: entityEdges } = getEntityNodes(entity.id);
-            const xml = generateDrawioXML(entityNodes, entityEdges);
+            const xml = generateDrawioXML(entityNodes, entityEdges, showAttributes, showRelationships);
             zip.file(`${entity.label || entity.name}.drawio`, xml);
           } else {
             // PNG/SVG 格式
@@ -501,7 +590,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({
       setIsExporting(false);
       setProgress(0);
     }
-  }, [entities, format, background, renderEntityToCanvas, renderEntityToSvg, getEntityNodes, onClose]);
+  }, [entities, format, background, renderEntityToCanvas, renderEntityToSvg, getEntityNodes, onClose, showAttributes, showRelationships]);
 
   const handleExport = () => {
     if (exportMode === 'full') {
@@ -529,41 +618,43 @@ const ExportDialog: React.FC<ExportDialogProps> = ({
 
         {/* 内容 */}
         <div className="p-5 space-y-5">
-          {/* 导出模式 */}
-          <div>
-            <label className="block text-sm font-medium text-slate-700 mb-2">导出模式</label>
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                onClick={() => setExportMode('full')}
-                className={`flex items-center gap-2 p-3 rounded-lg border-2 transition-all ${
-                  exportMode === 'full'
-                    ? 'border-blue-500 bg-blue-50 text-blue-700'
-                    : 'border-slate-200 hover:border-slate-300 text-slate-600'
-                }`}
-              >
-                <FileImage className="w-5 h-5" />
-                <div className="text-left">
-                  <div className="font-medium text-sm">整体导出</div>
-                  <div className="text-xs opacity-70">导出完整ER图</div>
-                </div>
-              </button>
-              <button
-                onClick={() => setExportMode('batch')}
-                disabled={entities.length === 0}
-                className={`flex items-center gap-2 p-3 rounded-lg border-2 transition-all ${
-                  exportMode === 'batch'
-                    ? 'border-blue-500 bg-blue-50 text-blue-700'
-                    : 'border-slate-200 hover:border-slate-300 text-slate-600'
-                } ${entities.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}`}
-              >
-                <Package className="w-5 h-5" />
-                <div className="text-left">
-                  <div className="font-medium text-sm">批量导出</div>
-                  <div className="text-xs opacity-70">每个实体单独导出</div>
-                </div>
-              </button>
+          {/* 导出模式 - 只在ER图模式下显示 */}
+          {diagramType === 'er' && (
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-2">导出模式</label>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  onClick={() => setExportMode('full')}
+                  className={`flex items-center gap-2 p-3 rounded-lg border-2 transition-all ${
+                    exportMode === 'full'
+                      ? 'border-blue-500 bg-blue-50 text-blue-700'
+                      : 'border-slate-200 hover:border-slate-300 text-slate-600'
+                  }`}
+                >
+                  <FileImage className="w-5 h-5" />
+                  <div className="text-left">
+                    <div className="font-medium text-sm">整体导出</div>
+                    <div className="text-xs opacity-70">导出完整ER图</div>
+                  </div>
+                </button>
+                <button
+                  onClick={() => setExportMode('batch')}
+                  disabled={entities.length === 0}
+                  className={`flex items-center gap-2 p-3 rounded-lg border-2 transition-all ${
+                    exportMode === 'batch'
+                      ? 'border-blue-500 bg-blue-50 text-blue-700'
+                      : 'border-slate-200 hover:border-slate-300 text-slate-600'
+                  } ${entities.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}`}
+                >
+                  <Package className="w-5 h-5" />
+                  <div className="text-left">
+                    <div className="font-medium text-sm">批量导出</div>
+                    <div className="text-xs opacity-70">每个实体单独导出</div>
+                  </div>
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* 格式选择 */}
           <div>
@@ -652,8 +743,8 @@ const ExportDialog: React.FC<ExportDialogProps> = ({
             </div>
           )}
 
-          {/* 提示信息 */}
-          {exportMode === 'batch' && (
+          {/* 提示信息 - 只在ER图批量导出模式下显示 */}
+          {diagramType === 'er' && exportMode === 'batch' && (
             <p className="text-xs text-slate-500">
               批量导出将为每个实体生成单独的图片，并打包为 ZIP 文件下载。
               共 {entities.length} 个实体。

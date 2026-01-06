@@ -13,6 +13,7 @@ interface ToolbarProps {
   setShowAttributes: (v: boolean) => void;
   showRelationships: boolean;
   setShowRelationships: (v: boolean) => void;
+  diagramType?: 'er' | 'usecase';
 }
 
 export const Toolbar: React.FC<ToolbarProps> = ({
@@ -26,7 +27,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   showAttributes,
   setShowAttributes,
   showRelationships,
-  setShowRelationships
+  setShowRelationships,
+  diagramType = 'er'
 }) => {
   return (
     <div className="absolute top-4 right-4 z-10 flex flex-col gap-2 pointer-events-none">
@@ -84,8 +86,10 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         </button>
       </div>
 
-      <div className="flex gap-2 bg-white p-2 rounded-lg shadow-xl border border-gray-100 self-end pointer-events-auto">
-         <button
+      {/* 只在ER图模式下显示属性和关系切换按钮 */}
+      {diagramType === 'er' && (
+        <div className="flex gap-2 bg-white p-2 rounded-lg shadow-xl border border-gray-100 self-end pointer-events-auto">
+          <button
             onClick={() => setShowAttributes(!showAttributes)}
             className={`flex items-center gap-2 px-3 py-2 rounded-md transition-colors text-sm font-medium ${showAttributes ? 'bg-slate-100 text-slate-700' : 'bg-slate-50 text-slate-400'}`}
             title={showAttributes ? "隐藏属性" : "显示属性"}
@@ -101,7 +105,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             <Share2 size={16} />
             <span>关系</span>
           </button>
-      </div>
+        </div>
+      )}
     </div>
   );
 };

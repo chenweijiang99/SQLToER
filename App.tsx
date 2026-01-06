@@ -1291,6 +1291,7 @@ function FlowEditor() {
           source: actorNodeId,
           target: useCaseNodeId,
           type: 'floating',
+          data: { relationshipType: useCase.relationshipType },
           ...edgeStyle,
         });
       } else if (parentUseCaseId) {
@@ -1301,6 +1302,7 @@ function FlowEditor() {
           source: parentUseCaseId,
           target: useCaseNodeId,
           type: 'floating',
+          data: { relationshipType: useCase.relationshipType },
           ...edgeStyle,
         });
       }
@@ -1822,6 +1824,7 @@ function FlowEditor() {
           setShowAttributes={setShowAttributes}
           showRelationships={showRelationships}
           setShowRelationships={setShowRelationships}
+          diagramType={diagramType}
         />
       </div>
 
@@ -1834,6 +1837,9 @@ function FlowEditor() {
         nodes={nodes}
         edges={edges}
         getEntityNodes={getEntityNodes}
+        showAttributes={showAttributes}
+        showRelationships={showRelationships}
+        diagramType={diagramType}
       />
 
       {/* 关系类型选择器 */}
