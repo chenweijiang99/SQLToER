@@ -311,6 +311,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({
   const [background, setBackground] = useState<BackgroundType>('white');
   const [isExporting, setIsExporting] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [fileName, setFileName] = useState('');
 
   // 当切换到用例图模式时，重置为整体导出
   React.useEffect(() => {
@@ -318,6 +319,22 @@ const ExportDialog: React.FC<ExportDialogProps> = ({
       setExportMode('full');
     }
   }, [diagramType, exportMode]);
+
+  // 当对话框关闭时，重置文件名
+  React.useEffect(() => {
+    if (!isOpen) {
+      setFileName('');
+    }
+  }, [isOpen]);
+
+  // 设置默认文件名
+  React.useEffect(() => {
+    if (isOpen && !fileName) {
+      const defaultName = diagramType === 'usecase' ? '用例图' : 'ER图';
+      const date = new Date().toISOString().slice(0, 10);
+      setFileName(`${defaultName}_${date}`);
+    }
+  }, [isOpen, diagramType, fileName]);
 
   // 导出整体图片或 draw.io 文件
   const exportFullImage = useCallback(async () => {
@@ -336,7 +353,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({
         // 下载文件
         const blob = new Blob([xml], { type: 'application/xml' });
         const link = document.createElement('a');
-        link.download = `ER图_${new Date().toISOString().slice(0, 10)}.drawio`;
+        link.download = `${fileName}.drawio`;
         link.href = URL.createObjectURL(blob);
         link.click();
         URL.revokeObjectURL(link.href);
@@ -379,7 +396,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({
 
       // 下载文件
       const link = document.createElement('a');
-      link.download = `ER图_${new Date().toISOString().slice(0, 10)}.${format}`;
+      link.download = `${fileName}.${format}`;
       link.href = dataUrl;
       link.click();
 
@@ -391,7 +408,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({
       setIsExporting(false);
       setProgress(0);
     }
-  }, [reactFlowWrapper, format, background, nodes, edges, onClose, showAttributes, showRelationships]);
+  }, [reactFlowWrapper, format, background, nodes, edges, onClose, showAttributes, showRelationships, fileName]);
 
   // 使用Canvas绘制单个实体ER图
   const renderEntityToCanvas = useCallback((
@@ -600,7 +617,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({
 
       // 生成并下载 ZIP 文件
       const content = await zip.generateAsync({ type: 'blob' });
-      saveAs(content, `ER图_批量导出_${new Date().toISOString().slice(0, 10)}.zip`);
+      saveAs(content, `${fileName}_批量导出.zip`);
 
       setProgress(100);
       onClose();
@@ -611,7 +628,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({
       setIsExporting(false);
       setProgress(0);
     }
-  }, [entities, format, background, renderEntityToCanvas, renderEntityToSvg, getEntityNodes, onClose, showAttributes, showRelationships]);
+  }, [entities, format, background, renderEntityToCanvas, renderEntityToSvg, getEntityNodes, onClose, showAttributes, showRelationships, fileName]);
 
   const handleExport = () => {
     if (exportMode === 'full') {
@@ -676,6 +693,18 @@ const ExportDialog: React.FC<ExportDialogProps> = ({
               </div>
             </div>
           )}
+
+          {/* 文件名输入 */}
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-2">文件名</label>
+            <input
+              type="text"
+              value={fileName}
+              onChange={(e) => setFileName(e.target.value)}
+              placeholder="请输入文件名"
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm"
+            />
+          </div>
 
           {/* 格式选择 */}
           <div>
@@ -784,7 +813,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({
           </button>
           <button
             onClick={handleExport}
-            disabled={isExporting || nodes.length === 0}
+            disabled={isExporting || nodes.length === 0 || !fileName.trim()}
             className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Download className="w-4 h-4" />
