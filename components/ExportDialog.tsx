@@ -40,56 +40,77 @@ const generateDrawioXML = (
 
   let cellId = 2;
 
+  // 递归计算节点的绝对位置
+  const calculateAbsolutePosition = (node: Node, nodes: Node[]): { x: number; y: number } => {
+    let x = node.position.x;
+    let y = node.position.y;
+
+    if (node.parentNode) {
+      const parentNode = nodes.find(n => n.id === node.parentNode);
+      if (parentNode) {
+        const parentPos = calculateAbsolutePosition(parentNode, nodes);
+        x += parentPos.x;
+        y += parentPos.y;
+      }
+    }
+
+    return { x, y };
+  };
+
   // 创建节点
   visibleNodes.forEach(node => {
-    const x = node.position.x;
-    const y = node.position.y;
-    let width = 160;
-    let height = 100;
+    // 递归计算绝对位置（处理多层嵌套）
+    const absolutePos = calculateAbsolutePosition(node, visibleNodes);
+    const x = absolutePos.x;
+    const y = absolutePos.y;
+
+    // 使用节点的实际宽度和高度，如果没有则使用默认值
+    let width = node.width || 160;
+    let height = node.height || 100;
     let style = '';
     let value = node.data.label || '';
 
     // ER图节点类型
     if (node.type === NodeType.ENTITY) {
       // 实体节点：矩形
-      width = 160;
-      height = 80;
+      width = node.width || 160;
+      height = node.height || 80;
       style = 'rounded=0;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#000000;fontStyle=1;fontSize=14;';
     } else if (node.type === NodeType.ATTRIBUTE) {
       // 属性节点：椭圆
-      width = 120;
-      height = 60;
+      width = node.width || 120;
+      height = node.height || 60;
       style = 'ellipse;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#000000;fontSize=12;';
       if (node.data.isPrimaryKey) {
         style += 'fontStyle=1;textDecoration=underline;';
       }
     } else if (node.type === NodeType.RELATIONSHIP) {
       // 关系节点：菱形
-      width = 120;
-      height = 80;
+      width = node.width || 120;
+      height = node.height || 80;
       style = 'rhombus;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#000000;fontSize=12;';
     } else if (node.type === NodeType.CARDINALITY) {
       // 基数标签：文本
-      width = 30;
-      height = 30;
+      width = node.width || 30;
+      height = node.height || 30;
       style = 'text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=12;';
     }
     // 用例图节点类型
     else if (node.type === UseCaseNodeType.ACTOR) {
       // 参与者：UML Actor图形（小人）
-      width = 60;
-      height = 120;
+      width = node.width || 60;
+      height = node.height || 120;
       style = 'shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;html=1;fillColor=#ffffff;strokeColor=#000000;fontSize=12;';
     } else if (node.type === UseCaseNodeType.USECASE) {
       // 用例：椭圆
-      width = 140;
-      height = 80;
+      width = node.width || 140;
+      height = node.height || 80;
       style = 'ellipse;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#000000;fontSize=12;';
     } else if (node.type === UseCaseNodeType.BOUNDARY) {
-      // 边界：矩形框
+      // 边界：矩形框，标题居中显示在顶部
       width = node.width || 400;
       height = node.height || 300;
-      style = 'rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontSize=14;fontStyle=1;dashed=1;dashPattern=8 8;align=left;verticalAlign=top;spacingLeft=10;spacingTop=5;';
+      style = 'rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#000000;fontSize=14;fontStyle=1;dashed=1;dashPattern=8 8;align=center;verticalAlign=top;spacingTop=5;';
     }
 
     xml += `        <mxCell id="${cellId}" value="${escapeXml(value)}" style="${style}" vertex="1" parent="1">\n`;
